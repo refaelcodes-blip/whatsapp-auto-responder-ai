@@ -1,0 +1,44 @@
+# Secrets
+.env
+.env.local
+tokens.txt
+*.credentials.json
+*-service-account.json
+
+# Runtime logs
+logs/*.jsonl
+logs/*.log
+
+# n8n local data (if user runs n8n in this dir)
+.n8n/
+n8n-data/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node
+node_modules/
+
+# Keep directory structure
+!logs/.gitkeep
+
+# Public release safety
+.env.*
+!.env.example
+*token*.txt
+*access*token*.txt
+access token*.txt
+evolution-qr*.png
+*.png
+*.jpg
+*.jpeg
+*.webp

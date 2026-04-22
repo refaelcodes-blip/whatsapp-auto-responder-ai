@@ -1,0 +1,54 @@
+﻿{
+    "project_name":  "WhatsApp Auto-Responder with AI",
+    "version":  "1.0.0",
+    "evolution_api":  {
+                          "base_url":  "http://localhost:8081",
+                          "send_text_endpoint":  "/message/sendText/{instance}",
+                          "set_webhook_endpoint":  "/webhook/set/{instance}",
+                          "instance_name":  "portfolio-demo"
+                      },
+    "gemini":  {
+                   "base_url":  "https://generativelanguage.googleapis.com",
+                   "model":  "gemini-2.0-flash",
+                   "temperature":  0.3,
+                   "max_output_tokens":  512
+               },
+    "webhook":  {
+                    "path":  "whatsapp-incoming",
+                    "test_path":  "whatsapp-incoming"
+                },
+    "intents":  {
+                    "template":  [
+                                     "greeting",
+                                     "hours"
+                                 ],
+                    "ai":  [
+                               "pricing",
+                               "other"
+                           ],
+                    "escalation":  [
+                                       "support",
+                                       "human_request"
+                                   ]
+                },
+    "business_hours":  {
+                           "timezone":  "Europe/Moscow",
+                           "start":  "09:00",
+                           "end":  "19:00",
+                           "workdays":  [
+                                            1,
+                                            2,
+                                            3,
+                                            4,
+                                            5
+                                        ]
+                       },
+    "logging":  {
+                    "local_backup_path":  "logs/conversation-log.jsonl",
+                    "sheet_tab_name":  "Conversations"
+                },
+    "escalation":  {
+                       "notify_via":  "telegram",
+                       "auto_reply_on_escalation":  true
+                   }
+}

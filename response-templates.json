@@ -1,0 +1,8 @@
+{
+  "greeting": "Hello! I am the company auto-responder. How can I help you today? I can answer questions about pricing, business hours, or pass your request to a human operator.",
+  "hours": "Our team is available Monday through Friday, 09:00-19:00. Messages sent outside business hours are still accepted, and an operator will follow up during the next business day.",
+  "escalation_ack": "Thanks, I have passed your request to a human operator. They will follow up during business hours.",
+  "out_of_hours": "It is currently outside business hours. An operator will follow up from 09:00. If this is urgent, please write 'urgent' and we will prioritize it.",
+  "fallback": "Sorry, I did not fully understand the question. Could you rephrase it? You can also write 'human' and I will pass the request to an operator.",
+  "unsupported_media": "I can currently respond only to text messages. Please describe your question in words."
+}

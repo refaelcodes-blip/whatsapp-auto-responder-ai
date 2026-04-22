@@ -1,0 +1,611 @@
+{
+    "name": "WhatsApp Auto-Responder with AI (Evolution API)",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "whatsapp-incoming",
+                "responseMode": "responseNode",
+                "options": {
+                    "rawBody": false
+                }
+            },
+            "id": "a1111111-1111-4111-8111-111111111111",
+            "name": "Webhook Incoming",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [
+                240,
+                320
+            ],
+            "webhookId": "whatsapp-incoming-evolution-api"
+        },
+        {
+            "parameters": {
+                "jsCode": "// Verify token + normalize Evolution API payload into a clean shape\n// Supports Evolution v2 MESSAGES_UPSERT/messages.upsert and the direct Evolution Channel shape.\n\nconst expectedToken = $env.WEBHOOK_SECRET_TOKEN || '';\nconst expectedInstance = $env.EVOLUTION_INSTANCE_NAME || '';\n\nconst item = $input.first();\nconst body = item.json.body || item.json;\nconst query = item.json.query || {};\nconst headers = item.json.headers || {};\n\n// --- Verification --------------------------------------------------------\n// Accept token via ?token= query param OR X-Webhook-Secret header.\nconst receivedToken = query.token || headers['x-webhook-secret'] || '';\nif (expectedToken && receivedToken !== expectedToken) {\n  return [{ json: { __verified: false, __reason: 'bad_token', body } }];\n}\n\nconst event = body?.event || body?.typeWebhook || '';\nconst payload = body?.data || body;\nconst instanceName = body?.instance || payload?.instance || body?.instanceData?.idInstance || '';\nif (expectedInstance && instanceName && String(instanceName) !== String(expectedInstance)) {\n  return [{ json: { __verified: false, __reason: 'instance_mismatch', body } }];\n}\n\n// --- Normalize ------------------------------------------------------------\nconst key = payload?.key || body?.key || {};\nconst message = payload?.message || body?.message || {};\nconst messageType = payload?.messageType || body?.messageType || payload?.messageData?.typeMessage || 'unknown';\nconst fromMe = !!key.fromMe;\nconst rawChatId = key.remoteJid || payload?.remoteJid || payload?.senderData?.chatId || '';\nconst phone = String(rawChatId).split('@')[0].replace(/\\D/g, '');\nconst chatId = rawChatId || (phone ? `${phone}@s.whatsapp.net` : '');\nconst senderName = payload?.pushName || payload?.senderData?.senderName || payload?.senderData?.chatName || 'Unknown';\n\nlet messageText = '';\nif (typeof message?.conversation === 'string') {\n  messageText = message.conversation;\n} else if (typeof message?.extendedTextMessage?.text === 'string') {\n  messageText = message.extendedTextMessage.text;\n} else if (typeof message?.imageMessage?.caption === 'string') {\n  messageText = message.imageMessage.caption;\n} else if (typeof payload?.messageData?.textMessageData?.textMessage === 'string') {\n  messageText = payload.messageData.textMessageData.textMessage;\n} else if (typeof payload?.messageData?.extendedTextMessageData?.text === 'string') {\n  messageText = payload.messageData.extendedTextMessageData.text;\n}\n\nconst isText = ['conversation', 'extendedTextMessage', 'textMessage'].includes(messageType) || messageText.length > 0;\n\nreturn [{\n  json: {\n    __verified: true,\n    event,\n    instance: instanceName,\n    message_id: key.id || payload?.idMessage || '',\n    timestamp: Number(payload?.messageTimestamp || payload?.timestamp || body?.timestamp || Math.floor(Date.now() / 1000)),\n    chat_id: chatId,\n    phone,\n    sender_name: senderName,\n    message_type: messageType,\n    message_text: messageText,\n    is_text: isText,\n    from_me: fromMe,\n    raw: body,\n  },\n}];"
+            },
+            "id": "a2222222-2222-4222-8222-222222222222",
+            "name": "Verify & Normalize",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                460,
+                320
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "options": {
+                        "caseSensitive": true,
+                        "leftValue": "",
+                        "typeValidation": "strict"
+                    },
+                    "conditions": [
+                        {
+                            "id": "verified-and-text",
+                            "leftValue": "={{ $json.__verified && $json.is_text && !$json.from_me && ['MESSAGES_UPSERT', 'messages.upsert', 'incomingMessageReceived', ''].includes($json.event || '') }}",
+                            "rightValue": true,
+                            "operator": {
+                                "type": "boolean",
+                                "operation": "true",
+                                "singleValue": true
+                            }
+                        }
+                    ],
+                    "combinator": "and"
+                },
+                "options": {}
+            },
+            "id": "a3333333-3333-4333-8333-333333333333",
+            "name": "Filter: Text Message?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 2.2,
+            "position": [
+                680,
+                320
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={{ $env.GEMINI_API_KEY }}",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"system_instruction\": {\n    \"parts\": [\n      {\n        \"text\": \"You are the AI assistant for a company WhatsApp bot. Analyze the customer's message and return STRICT JSON: {intent, reply_text, needs_human, confidence}. intent: greeting | pricing | hours | support | human_request | other. Rules: support and human_request always require needs_human=true. reply_text must be in English, 1-3 sentences. For greeting and hours, reply_text = ''. No Markdown wrapper, only clean JSON.\"\n      }\n    ]\n  },\n  \"contents\": [\n    {\n      \"role\": \"user\",\n      \"parts\": [\n        {\n          \"text\": {{ JSON.stringify($json.message_text) }}\n        }\n      ]\n    }\n  ],\n  \"generationConfig\": {\n    \"temperature\": 0.3,\n    \"maxOutputTokens\": 512,\n    \"responseMimeType\": \"application/json\",\n    \"responseSchema\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"intent\": {\n          \"type\": \"string\",\n          \"enum\": [\n            \"greeting\",\n            \"pricing\",\n            \"hours\",\n            \"support\",\n            \"human_request\",\n            \"other\"\n          ]\n        },\n        \"reply_text\": {\n          \"type\": \"string\"\n        },\n        \"needs_human\": {\n          \"type\": \"boolean\"\n        },\n        \"confidence\": {\n          \"type\": \"number\"\n        }\n      },\n      \"required\": [\n        \"intent\",\n        \"reply_text\",\n        \"needs_human\",\n        \"confidence\"\n      ]\n    }\n  }\n}",
+                "options": {
+                    "timeout": 25000,
+                    "response": {
+                        "response": {
+                            "neverError": true,
+                            "responseFormat": "json"
+                        }
+                    }
+                }
+            },
+            "id": "a4444444-4444-4444-8444-444444444444",
+            "name": "Gemini: Intent + Reply",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                900,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// Parse Gemini response, apply templates, decide routing branch\n\nconst msg = $('Verify & Normalize').first().json;\nconst gem = $input.first().json;\n\n// Static template copy. Keep this in sync with response-templates.json.\nconst TEMPLATES = {\n  greeting: 'Hello! I am the company auto-responder. How can I help you today? I can answer questions about pricing, business hours, or pass your request to a human operator.',\n  hours: 'Our team is available Monday through Friday, 09:00-19:00. Messages sent outside business hours are still accepted, and an operator will follow up during the next business day.',\n  escalation_ack: 'Thanks, I have passed your request to a human operator. They will follow up during business hours.',\n  fallback: 'Sorry, I did not fully understand the question. Could you rephrase it? You can also write \"human\" and I will pass the request to an operator.',\n  pricing_fallback: 'Pricing depends on the service and scope. Share a few details about what you need, and I can suggest the next step or pass the request to a manager.',\n};\n\nconst TEMPLATE_INTENTS = ['greeting', 'hours'];\nconst ESCALATION_INTENTS = ['support', 'human_request'];\n\nfunction heuristicIntent(text) {\n  const t = String(text || '').toLowerCase();\n  if (/human|operator|agent|manager|representative|person|talk to someone|speak to someone/.test(t)) {\n    return { intent: 'human_request', reply_text: '', needs_human: true, confidence: 0.62 };\n  }\n  if (/not working|error|issue|problem|complaint|payment|charged|refund|order failed|support|bug/.test(t)) {\n    return { intent: 'support', reply_text: '', needs_human: true, confidence: 0.58 };\n  }\n  if (/hello|hi\\b|hey|good morning|good afternoon|good evening/.test(t)) {\n    return { intent: 'greeting', reply_text: '', needs_human: false, confidence: 0.55 };\n  }\n  if (/hours|schedule|open|closed|closing|business hours|when are you available|weekend/.test(t)) {\n    return { intent: 'hours', reply_text: '', needs_human: false, confidence: 0.55 };\n  }\n  if (/price|pricing|cost|quote|rate|plan|subscription|discount|how much/.test(t)) {\n    return { intent: 'pricing', reply_text: TEMPLATES.pricing_fallback, needs_human: false, confidence: 0.5 };\n  }\n  return { intent: 'other', reply_text: TEMPLATES.fallback, needs_human: false, confidence: 0.35 };\n}\n\nlet parsed = { intent: 'other', reply_text: '', needs_human: false, confidence: 0 };\nlet parsedBy = 'gemini';\ntry {\n  const raw = gem?.candidates?.[0]?.content?.parts?.[0]?.text;\n  if (!raw) throw new Error(gem?.error?.message || 'Gemini returned no candidate text');\n  parsed = JSON.parse(raw);\n} catch (e) {\n  parsed = heuristicIntent(msg.message_text);\n  parsedBy = 'heuristic';\n}\n\nconst intent = parsed.intent || 'other';\nconst needsHuman = !!parsed.needs_human || ESCALATION_INTENTS.includes(intent);\n\nlet category;\nlet replyText;\nlet source;\n\nif (ESCALATION_INTENTS.includes(intent) || needsHuman) {\n  category = 'escalation';\n  replyText = TEMPLATES.escalation_ack;\n  source = 'template:escalation_ack';\n} else if (TEMPLATE_INTENTS.includes(intent) && TEMPLATES[intent]) {\n  category = 'template';\n  replyText = TEMPLATES[intent];\n  source = `template:${intent}`;\n} else if (parsed.reply_text && parsed.reply_text.trim().length > 0) {\n  category = 'ai';\n  replyText = parsed.reply_text.trim();\n  source = parsedBy === 'gemini' ? 'gemini' : `heuristic:${intent}`;\n} else {\n  category = 'ai';\n  replyText = TEMPLATES.fallback;\n  source = parsedBy === 'gemini' ? 'template:fallback' : `heuristic:${intent}`;\n}\n\nreturn [{\n  json: {\n    ...msg,\n    intent,\n    confidence: parsed.confidence ?? 0,\n    needs_human: needsHuman,\n    category,\n    reply_text: replyText,\n    response_source: source,\n  },\n}];"
+            },
+            "id": "a5555555-5555-4555-8555-555555555555",
+            "name": "Parse & Route",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1120,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "rules": {
+                    "values": [
+                        {
+                            "conditions": {
+                                "options": {
+                                    "caseSensitive": true,
+                                    "typeValidation": "strict"
+                                },
+                                "conditions": [
+                                    {
+                                        "leftValue": "={{ $json.category }}",
+                                        "rightValue": "escalation",
+                                        "operator": {
+                                            "type": "string",
+                                            "operation": "equals"
+                                        }
+                                    }
+                                ],
+                                "combinator": "and"
+                            },
+                            "renameOutput": true,
+                            "outputKey": "escalation"
+                        },
+                        {
+                            "conditions": {
+                                "options": {
+                                    "caseSensitive": true,
+                                    "typeValidation": "strict"
+                                },
+                                "conditions": [
+                                    {
+                                        "leftValue": "={{ $json.category }}",
+                                        "rightValue": "template",
+                                        "operator": {
+                                            "type": "string",
+                                            "operation": "equals"
+                                        }
+                                    }
+                                ],
+                                "combinator": "and"
+                            },
+                            "renameOutput": true,
+                            "outputKey": "template"
+                        },
+                        {
+                            "conditions": {
+                                "options": {
+                                    "caseSensitive": true,
+                                    "typeValidation": "strict"
+                                },
+                                "conditions": [
+                                    {
+                                        "leftValue": "={{ $json.category }}",
+                                        "rightValue": "ai",
+                                        "operator": {
+                                            "type": "string",
+                                            "operation": "equals"
+                                        }
+                                    }
+                                ],
+                                "combinator": "and"
+                            },
+                            "renameOutput": true,
+                            "outputKey": "ai"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "a6666666-6666-4666-8666-666666666666",
+            "name": "Route by Intent",
+            "type": "n8n-nodes-base.switch",
+            "typeVersion": 3.2,
+            "position": [
+                1340,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "chatId": "={{ $env.TELEGRAM_OPERATOR_CHAT_ID }}",
+                "text": "=*WhatsApp Escalation*\n\n*Customer:* {{ $json.sender_name }} ({{ $json.phone }})\n*Intent:* {{ $json.intent }}  (conf: {{ $json.confidence }})\n*Message:*\n{{ $json.message_text }}\n\n_Auto-reply to customer:_ {{ $json.reply_text }}",
+                "additionalFields": {
+                    "parse_mode": "Markdown"
+                }
+            },
+            "id": "a7777777-7777-4777-8777-777777777777",
+            "name": "Notify Operator (Telegram)",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                1560,
+                80
+            ],
+            "continueOnFail": true,
+            "credentials": {
+                "telegramApi": {
+                    "id": "REPLACE_WITH_YOUR_TELEGRAM_CRED_ID",
+                    "name": "Telegram Operator Bot"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "={{ ($env.EVOLUTION_API_BASE_URL || 'http://localhost:8081').replace(/\\/$/, '') }}/message/sendText/{{ $env.EVOLUTION_INSTANCE_NAME }}",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        },
+                        {
+                            "name": "apikey",
+                            "value": "={{ $env.EVOLUTION_API_KEY }}"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"number\": {{ JSON.stringify($('Parse & Route').item.json.phone) }},\n  \"text\": {{ JSON.stringify($('Parse & Route').item.json.reply_text) }},\n  \"linkPreview\": false\n}",
+                "options": {
+                    "timeout": 15000,
+                    "response": {
+                        "response": {
+                            "neverError": true,
+                            "responseFormat": "text"
+                        }
+                    }
+                }
+            },
+            "id": "a8888888-8888-4888-8888-888888888888",
+            "name": "Send WhatsApp Reply",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                1780,
+                200
+            ],
+            "continueOnFail": true
+        },
+        {
+            "parameters": {
+                "operation": "append",
+                "documentId": {
+                    "__rl": true,
+                    "value": "={{ $env.GOOGLE_SHEETS_ID }}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "Conversations",
+                    "mode": "name"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "timestamp": "={{ new Date(($('Parse & Route').item.json.timestamp || 0) * 1000).toISOString() }}",
+                        "chat_id": "={{ $('Parse & Route').item.json.chat_id }}",
+                        "phone": "={{ $('Parse & Route').item.json.phone }}",
+                        "sender_name": "={{ $('Parse & Route').item.json.sender_name }}",
+                        "direction": "inbound",
+                        "intent": "={{ $('Parse & Route').item.json.intent }}",
+                        "confidence": "={{ $('Parse & Route').item.json.confidence }}",
+                        "needs_human": "={{ $('Parse & Route').item.json.needs_human }}",
+                        "category": "={{ $('Parse & Route').item.json.category }}",
+                        "response_source": "={{ $('Parse & Route').item.json.response_source }}",
+                        "message_text": "={{ $('Parse & Route').item.json.message_text }}",
+                        "reply_text": "={{ $('Parse & Route').item.json.reply_text }}"
+                    },
+                    "matchingColumns": [],
+                    "schema": [
+                        {
+                            "id": "timestamp",
+                            "displayName": "timestamp",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "chat_id",
+                            "displayName": "chat_id",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "phone",
+                            "displayName": "phone",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "sender_name",
+                            "displayName": "sender_name",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "direction",
+                            "displayName": "direction",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "intent",
+                            "displayName": "intent",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "confidence",
+                            "displayName": "confidence",
+                            "type": "number",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "needs_human",
+                            "displayName": "needs_human",
+                            "type": "boolean",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "category",
+                            "displayName": "category",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "response_source",
+                            "displayName": "response_source",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "message_text",
+                            "displayName": "message_text",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "reply_text",
+                            "displayName": "reply_text",
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "a9999999-9999-4999-8999-999999999999",
+            "name": "Log to Google Sheets",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4.5,
+            "position": [
+                2000,
+                200
+            ],
+            "continueOnFail": true,
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "REPLACE_WITH_YOUR_GSHEETS_CRED_ID",
+                    "name": "Google Sheets (Conversations)"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Append one JSON line per processed message to logs/conversation-log.jsonl.\n// WA_LOG_DIR should point to the project logs directory when n8n starts.\n\nconst fs = require('fs');\nconst path = require('path');\n\nconst LOG_DIR = $env.WA_LOG_DIR || 'logs';\nconst LOG_FILE = path.join(LOG_DIR, 'conversation-log.jsonl');\n\ntry {\n  if (!fs.existsSync(LOG_DIR)) fs.mkdirSync(LOG_DIR, { recursive: true });\n} catch (e) {\n  // Ignore here. Append will surface a clearer error below.\n}\n\nconst results = [];\nfor (const item of $input.all()) {\n  const src = $('Parse & Route').first().json;\n  const record = {\n    ts: new Date().toISOString(),\n    event_ts: src.timestamp ? new Date(src.timestamp * 1000).toISOString() : null,\n    chat_id: src.chat_id,\n    phone: src.phone,\n    sender_name: src.sender_name,\n    direction: 'inbound',\n    intent: src.intent,\n    confidence: src.confidence,\n    needs_human: src.needs_human,\n    category: src.category,\n    response_source: src.response_source,\n    message_text: src.message_text,\n    reply_text: src.reply_text,\n  };\n  try {\n    fs.appendFileSync(LOG_FILE, JSON.stringify(record) + '\\n', 'utf8');\n    results.push({ json: { ...item.json, __logged_to: LOG_FILE } });\n  } catch (e) {\n    results.push({ json: { ...item.json, __log_error: String(e) } });\n  }\n}\nreturn results;"
+            },
+            "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "name": "Backup to JSONL",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                2220,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={\n  \"status\": \"ok\",\n  \"processed\": true,\n  \"intent\": \"{{ $('Parse & Route').item.json.intent }}\",\n  \"category\": \"{{ $('Parse & Route').item.json.category }}\"\n}",
+                "options": {}
+            },
+            "id": "abbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "name": "Respond 200",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1.1,
+            "position": [
+                2440,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// Non-text or unverified: log a minimal record and acknowledge.\nconst item = $input.first().json;\nreturn [{\n  json: {\n    status: 'skipped',\n    reason: item.__reason || (item.is_text ? 'not_incoming_event' : 'non_text_message'),\n    message_type: item.message_type || 'unknown',\n    chat_id: item.chat_id || null,\n  },\n}];"
+            },
+            "id": "acccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "name": "Skip Non-Text",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                900,
+                480
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={\n  \"status\": \"skipped\",\n  \"reason\": \"{{ $json.reason }}\"\n}",
+                "options": {}
+            },
+            "id": "adddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            "name": "Respond Skip",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1.1,
+            "position": [
+                1120,
+                480
+            ]
+        }
+    ],
+    "connections": {
+        "Webhook Incoming": {
+            "main": [
+                [
+                    {
+                        "node": "Verify & Normalize",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Verify & Normalize": {
+            "main": [
+                [
+                    {
+                        "node": "Filter: Text Message?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Filter: Text Message?": {
+            "main": [
+                [
+                    {
+                        "node": "Gemini: Intent + Reply",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Skip Non-Text",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Gemini: Intent + Reply": {
+            "main": [
+                [
+                    {
+                        "node": "Parse & Route",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse & Route": {
+            "main": [
+                [
+                    {
+                        "node": "Route by Intent",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Route by Intent": {
+            "main": [
+                [
+                    {
+                        "node": "Notify Operator (Telegram)",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Send WhatsApp Reply",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Send WhatsApp Reply",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Notify Operator (Telegram)": {
+            "main": [
+                [
+                    {
+                        "node": "Send WhatsApp Reply",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send WhatsApp Reply": {
+            "main": [
+                [
+                    {
+                        "node": "Log to Google Sheets",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Log to Google Sheets": {
+            "main": [
+                [
+                    {
+                        "node": "Backup to JSONL",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Backup to JSONL": {
+            "main": [
+                [
+                    {
+                        "node": "Respond 200",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Skip Non-Text": {
+            "main": [
+                [
+                    {
+                        "node": "Respond Skip",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "active": false,
+    "settings": {
+        "executionOrder": "v1",
+        "saveExecutionProgress": true,
+        "saveDataSuccessExecution": "all",
+        "saveManualExecutions": true,
+        "saveDataErrorExecution": "all",
+        "timezone": "Europe/Moscow"
+    },
+    "versionId": "1.0.0",
+    "meta": {
+        "templateCredsSetupCompleted": false,
+        "instanceId": "local-whatsapp-auto-responder"
+    },
+    "id": "whatsapp-auto-responder",
+    "tags": [
+        {
+            "name": "portfolio"
+        },
+        {
+            "name": "whatsapp"
+        },
+        {
+            "name": "conversational-ai"
+        }
+    ]
+}
